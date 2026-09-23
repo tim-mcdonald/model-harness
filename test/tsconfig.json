@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "resolveJsonModule": false
+  },
+  "include": ["./*.test.ts", "../index.ts", "../profiles.ts"],
+  "exclude": ["../node_modules"]
+}
