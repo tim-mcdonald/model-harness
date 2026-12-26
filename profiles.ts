@@ -162,6 +162,16 @@ export const resolveProfile = (
 const MARKER_PREFIX = "<!-- model-harness:";
 export const overlayMarker = (profileId: string): string => `${MARKER_PREFIX}${profileId} -->`;
 
+/**
+ * Drop the Muse Glimmer verify bullet when the incoming system prompt already asks for
+ * verification (oppi's prompt says "verify the result, then reply with a short summary"),
+ * so the two overlays do not duplicate the instruction. Other profiles are untouched.
+ */
+export const dedupeOverlay = (profile: ProfileDef, content: string, systemPrompt: string): string => {
+	if (profile.id !== "muse-glimmer" || !/verify the result/i.test(systemPrompt)) return content;
+	return content.replace(/^- Verify the result before the final answer\.\n?/m, "");
+};
+
 /** Build the verbatim overlay block (idempotency marker + profile content). */
 export const buildOverlay = (profile: ProfileDef, content: string): string =>
 	`\n\n${overlayMarker(profile.id)}\n${content.replace(/\s+$/, "")}`;

@@ -47,6 +47,7 @@ import {
 	PROFILES,
 	DEFAULT_PROFILE,
 	appendOverlay,
+	dedupeOverlay,
 	detectProfile,
 	loadProfile,
 	parseCommandArg,
@@ -114,7 +115,8 @@ export default function modelHarness(pi: ExtensionAPI) {
 		const profile = effectiveProfile(ctx.model);
 		if (!profile) return;
 		const loaded = loadFor(profile, ctx.cwd);
-		return { systemPrompt: appendOverlay(event.systemPrompt, profile, loaded.content) };
+		const content = dedupeOverlay(profile, loaded.content, event.systemPrompt);
+		return { systemPrompt: appendOverlay(event.systemPrompt, profile, content) };
 	});
 
 // Shared command logic for both the /model-harness command and the

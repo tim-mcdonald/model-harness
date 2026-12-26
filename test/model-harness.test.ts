@@ -11,6 +11,7 @@ import {
 	PROFILES,
 	DEFAULT_PROFILE,
 	appendOverlay,
+	dedupeOverlay,
 	detectProfile,
 	loadProfile,
 	overlayMarker,
@@ -173,6 +174,19 @@ test("no duplicate prompt injection within a run (marker idempotency)", () => {
 	assert.ok(once.includes(overlayMarker("muse-spark")));
 	const twice = appendOverlay(once, profile, content); // same run, called again
 	assert.equal(twice, once); // unchanged -> injected exactly once
+});
+
+test("dedupeOverlay drops the Muse Glimmer verify bullet when the prompt already asks for it", () => {
+	const glimmer = profileById("muse-glimmer");
+	const oppiLike = "You are oppi. Work until the task is fully done, verify the result, then reply with a short summary.";
+	const deduped = dedupeOverlay(glimmer, glimmer.prompt, oppiLike);
+	assert.ok(!deduped.includes("Verify the result before the final answer."));
+	assert.ok(deduped.includes("Use native tool calls."));
+	// Without the incoming instruction the bullet stays.
+	assert.equal(dedupeOverlay(glimmer, glimmer.prompt, "base prompt"), glimmer.prompt);
+	// Other profiles are never touched.
+	const spark = profileById("muse-spark");
+	assert.equal(dedupeOverlay(spark, spark.prompt, oppiLike), spark.prompt);
 });
 
 test("appendOverlay is a no-op when no profile / no content", () => {
@@ -376,6 +390,18 @@ test("wiring: before_agent_start appends the Muse Glimmer 1.5 overlay for the om
 	assert.ok(out.includes(overlayMarker("muse-glimmer")));
 	assert.ok(!out.includes(overlayMarker("muse-spark")));
 	assert.equal(out.split(overlayMarker("muse-glimmer")).length - 1, 1); // exactly once
+});
+
+test("wiring: Muse Glimmer overlay drops the verify bullet when oppi already asks for it", async () => {
+	const pi = makePi();
+	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
+	const ctx = makeCtx(pi, { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" });
+	const oppiLike = "You are oppi. Work until the task is fully done, verify the result, then reply with a short summary.";
+	const ret = await pi.events.get("before_agent_start")!({ systemPrompt: oppiLike }, ctx);
+	const out = (ret as { systemPrompt: string }).systemPrompt;
+	assert.ok(out.includes(overlayMarker("muse-glimmer")));
+	assert.ok(!out.includes("Verify the result before the final answer."));
+	assert.ok(out.includes("Use native tool calls."));
 });
 
 test("wiring: auto mode on an unrelated model injects nothing", async () => {
