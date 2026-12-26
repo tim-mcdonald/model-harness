@@ -43,6 +43,10 @@ node scripts/sync-oppi.mjs --check  # exit 1 when upstream has a newer commit
 
 The script resolves the latest `main` commit with `git ls-remote`, downloads the files from `raw.githubusercontent.com`, rewrites them when they differ, and records the commit in `UPSTREAM.json`.
 
+## Settings
+
+- `modelHarness.sections` (boolean, default `true`) — set `false` in `settings.json` to skip the section bridge and keep the lean prompt (oppi's prompt + the profile fragment only), e.g. for a subagent agent dir.
+
 ## Per-project overrides
 
 Each profile can be overridden per project via a markdown file at the project's `.pi` config dir:
