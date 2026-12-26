@@ -23,6 +23,9 @@ import {
 /** Per-test unique temp dir (os.tmpdir + mkdtempSync) — portable across node versions. */
 const mkTmp = (): string => mkdtempSync(join(tmpdir(), "mh-"));
 
+/** Look a profile up by id so tests do not depend on PROFILES order. */
+const profileById = (id: string) => PROFILES.find((p) => p.id === id)!;
+
 test("Muse Spark profile: matches the active catalog id", () => {
 	const m: ModelLike = { id: "muse-spark-1.2", provider: "opencode" };
 	assert.equal(detectProfile(m)?.id, "muse-spark");
@@ -41,6 +44,35 @@ test("Muse Spark profile: glimmer/image models do NOT match", () => {
 	]) {
 		assert.equal(detectProfile(m), undefined, JSON.stringify(m));
 	}
+});
+
+test("Muse Glimmer 1.5 profile: matches the active catalog id", () => {
+	const m: ModelLike = { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" };
+	assert.equal(detectProfile(m)?.id, "muse-glimmer");
+});
+
+test("Muse Glimmer 1.5 profile: case and separator tolerant", () => {
+	const idVariants = [
+		"muse-glimmer-1.5",
+		"Muse_Glimmer_1.5",
+		"Muse Glimmer 1.5",
+		"muse-glimmer-1.5-30b-int4-q4_k",
+		"MUSE-GLIMMER-1.5-30B",
+		"muse-glimmer-1.5-30b-nvfp4",
+	];
+	for (const id of idVariants) {
+		const m: ModelLike = { id, provider: "omlx" };
+		assert.equal(detectProfile(m)?.id, "muse-glimmer", id);
+	}
+});
+
+test("Muse Glimmer 1.5 profile: 1.0 and look-alikes do NOT match", () => {
+	for (const id of ["muse-glimmer-1.0", "muse-glimmer-1", "muse-glimmer-1.50", "muse-glimmer-15", "muse-image-1.5"]) {
+		const m: ModelLike = { id, provider: "omlx" };
+		assert.equal(detectProfile(m), undefined, id);
+	}
+	// A Muse Spark model still resolves to muse-spark, never muse-glimmer.
+	assert.equal(detectProfile({ id: "muse-spark-1.2", provider: "opencode" })?.id, "muse-spark");
 });
 
 test("Laguna S 2.1 profile: matches poolside/laguna-s-2.1", () => {
@@ -92,6 +124,10 @@ test("Unrelated model: no profile detected (none)", () => {
 test("auto mode: injects the detected profile; unrelated model -> none", () => {
 	assert.equal(resolveProfile("auto", { id: "muse-spark-1.2", provider: "opencode" })?.id, "muse-spark");
 	assert.equal(
+		resolveProfile("auto", { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" })?.id,
+		"muse-glimmer",
+	);
+	assert.equal(
 		resolveProfile("auto", { id: "laguna-s-2.1", provider: "poolside" })?.id,
 		"laguna-s-2.1",
 	);
@@ -122,7 +158,7 @@ test("model switching changes the active profile (and never leaks the old one)",
 	const afterSwitch = appendOverlay(
 		g, // fresh base — not the mutated prompt
 		resolveProfile("auto", { id: "laguna-s-2.1", provider: "poolside" }),
-		loadProfile(PROFILES[1], process.cwd()).content,
+		loadProfile(profileById("laguna-s-2.1"), process.cwd()).content,
 	);
 	assert.ok(afterSwitch.includes(overlayMarker("laguna-s-2.1")));
 	assert.ok(!afterSwitch.includes(overlayMarker("muse-spark")));
@@ -188,9 +224,10 @@ test("laguna-s-2.1 has no legacy override slot (legacy .pi/conventions.md does n
 	fs.writeFileSync(path.join(cwd, ".pi", "conventions.md"), "NOT-FOR-LAGUNA");
 
 	setConfigDirName(".pi");
-	const loaded = loadProfile(PROFILES[1], cwd);
+	const laguna = profileById("laguna-s-2.1");
+	const loaded = loadProfile(laguna, cwd);
 	assert.equal(loaded.overridden, false);
-	assert.equal(loaded.content, PROFILES[1].prompt);
+	assert.equal(loaded.content, laguna.prompt);
 });
 
 test("profile-specific override loading for laguna-s-2.1", async (t) => {
@@ -202,9 +239,34 @@ test("profile-specific override loading for laguna-s-2.1", async (t) => {
 	fs.writeFileSync(path.join(harnessDir, "laguna-s-2.1.md"), "CUSTOM-LAGUNA");
 
 	setConfigDirName(".pi");
-	const loaded = loadProfile(PROFILES[1], cwd);
+	const loaded = loadProfile(profileById("laguna-s-2.1"), cwd);
 	assert.equal(loaded.overridden, true);
 	assert.equal(loaded.content, "CUSTOM-LAGUNA");
+});
+
+test("profile-specific override loading for muse-glimmer (and no legacy slot)", async (t) => {
+	const cwd = mkTmp();
+	const fs = await import("node:fs");
+	const path = await import("node:path");
+	const harnessDir = path.join(cwd, ".pi", "model-harness");
+	fs.mkdirSync(harnessDir, { recursive: true });
+	fs.writeFileSync(path.join(cwd, ".pi", "conventions.md"), "NOT-FOR-GLIMMER");
+	fs.writeFileSync(path.join(harnessDir, "muse-glimmer.md"), "CUSTOM-GLIMMER");
+
+	setConfigDirName(".pi");
+	const glimmer = PROFILES.find((p) => p.id === "muse-glimmer")!;
+	const loaded = loadProfile(glimmer, cwd);
+	assert.equal(loaded.overridden, true);
+	assert.equal(loaded.content, "CUSTOM-GLIMMER");
+	assert.equal(loaded.source.kind, "override");
+
+	// Without its own override, the legacy conventions.md must not apply.
+	const cwd2 = mkTmp();
+	fs.mkdirSync(path.join(cwd2, ".pi"), { recursive: true });
+	fs.writeFileSync(path.join(cwd2, ".pi", "conventions.md"), "LEGACY-ONLY");
+	const bundled = loadProfile(glimmer, cwd2);
+	assert.equal(bundled.overridden, false);
+	assert.equal(bundled.content, glimmer.prompt);
 });
 
 test("reload re-reads overrides (cache invalidation)", async (t) => {
@@ -230,11 +292,13 @@ test("reload re-reads overrides (cache invalidation)", async (t) => {
 
 test("statusText reports mode, detected profile, and override flag", () => {
 	const muse = { id: "muse-spark-1.2", provider: "opencode" };
+	const glimmer = { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" };
 	const laguna = { id: "laguna-s-2.1", provider: "poolside" };
 	const other = { id: "glm-5.2", provider: "z-ai" };
 
 	assert.equal(statusText("auto", muse, false), "model-harness auto (Muse Spark)");
 	assert.equal(statusText("auto", muse, true), "model-harness auto (Muse Spark, override)");
+	assert.equal(statusText("auto", glimmer, false), "model-harness auto (Muse Glimmer 1.5)");
 	assert.equal(statusText("auto", laguna, false), "model-harness auto (Laguna S 2.1)");
 	assert.equal(statusText("on", other, false), "model-harness on (none: glm-5.2)");
 	assert.equal(statusText("off", muse, false), "model-harness off (Muse Spark)");
@@ -299,6 +363,19 @@ test("wiring: before_agent_start appends the Muse profile overlay once", async (
 	assert.ok(out.startsWith("base\n\n"));
 	assert.ok(out.includes(overlayMarker("muse-spark")));
 	assert.equal(out.split(overlayMarker("muse-spark")).length - 1, 1); // exactly once
+});
+
+test("wiring: before_agent_start appends the Muse Glimmer 1.5 overlay for the omlx model", async () => {
+	const pi = makePi();
+	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
+	const ctx = makeCtx(pi, { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" });
+	const ret = await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
+	assert.ok(ret && typeof ret === "object" && "systemPrompt" in ret);
+	const out = (ret as { systemPrompt: string }).systemPrompt;
+	assert.ok(out.startsWith("base\n\n"));
+	assert.ok(out.includes(overlayMarker("muse-glimmer")));
+	assert.ok(!out.includes(overlayMarker("muse-spark")));
+	assert.equal(out.split(overlayMarker("muse-glimmer")).length - 1, 1); // exactly once
 });
 
 test("wiring: auto mode on an unrelated model injects nothing", async () => {

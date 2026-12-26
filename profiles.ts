@@ -56,6 +56,25 @@ export const MUSE_SPARK_PROMPT = `# Engineering conventions
 - Ground every claim about code, tests, or tools in something you actually read or ran. The code is the source of truth; docs and comments describe intent and can go stale.
 `;
 
+/**
+ * Muse Glimmer 1.5 guidance — grounded in Meta's Muse Glimmer 1.5 prompting guide and model card.
+ *
+ * Muse Glimmer 1.5 uses the Muse Spark Open chat format (recipients: self for reasoning, commentary
+ * for progress updates, the tool name for a tool call, user for the final answer), always reasons
+ * before answering, and takes reasoning effort from the request (low/medium/high/xhigh; high or
+ * xhigh for coding and agentic work). The profile deliberately does NOT set a `Reasoning strength`
+ * line: Meta's guide says such a line in the system prompt overrides the request's reasoning_effort,
+ * which would override Pi's thinking level. Recommended sampling (temperature 1.0, top_p 0.95,
+ * top_k 64) is a server/model setting, not a prompt fragment.
+ */
+export const MUSE_GLIMMER_PROMPT = `# Muse Glimmer 1.5 conventions
+
+- Use native tool calls. Never invent tool results; if evidence is unavailable, say so explicitly.
+- Keep reasoning traces and tool-call sequences concise; finish multi-step tasks with as few tool calls as the task allows.
+- Follow the task's stated output format exactly, and stop when its completion condition is met.
+- Verify the result before the final answer.
+`;
+
 /** Laguna S 2.1 guidance — the compact, evidence-based overlay for that family. */
 export const LAGUNA_S_2_1_PROMPT = `Tool schemas provided in this session are authoritative.
 Do not rely on remembered Poolside or other harness tool interfaces.
@@ -74,6 +93,15 @@ export const PROFILES: readonly ProfileDef[] = [
 		match: /muse-spark/i,
 		prompt: MUSE_SPARK_PROMPT,
 		legacyOverride: "conventions.md",
+	},
+	{
+		id: "muse-glimmer",
+		label: "Muse Glimmer 1.5",
+		// Recognizable Muse Glimmer 1.5 identifiers (case + separator tolerant).
+		// Requires the 1.5 version: Muse Glimmer 1.0 uses a different chat format
+		// and reasoning controls, so it is deliberately excluded.
+		match: /muse[-_ ]?glimmer[-_ ]?1[._]5(?!\d)/i,
+		prompt: MUSE_GLIMMER_PROMPT,
 	},
 	{
 		id: "laguna-s-2.1",
@@ -102,7 +130,7 @@ export const modelText = (model: ModelLike | undefined): string =>
 
 /**
  * Detect which profile the active model belongs to, or undefined.
- * First match wins (muse-spark is listed before laguna-s-2.1).
+ * First match wins (muse-spark, then muse-glimmer, then laguna-s-2.1).
  */
 export const detectProfile = (model: ModelLike | undefined): ProfileDef | undefined => {
 	if (model === undefined) return undefined;

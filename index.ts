@@ -9,6 +9,9 @@
  * Profiles:
  *   - muse-spark     the original 8 Muse Spark engineering conventions
  *                    (preserved verbatim; also the default for `on` mode)
+ *   - muse-glimmer   Muse Glimmer 1.5 conventions from Meta's prompting guide
+ *                    and model card (native tool calls, no invented results,
+ *                    explicit unknown, concise reasoning/tool calls, stop when done)
  *   - laguna-s-2.1   compact, evidence-based tool-schema discipline for the
  *                    Laguna S 2.1 / Poolside family
  *
@@ -25,6 +28,7 @@
  *
  * Per-project overrides (override bundled content for a project):
  *   .pi/model-harness/muse-spark.md    replaces the Muse Spark conventions
+ *   .pi/model-harness/muse-glimmer.md  replaces the Muse Glimmer 1.5 fragment
  *   .pi/model-harness/laguna-s-2.1.md  replaces the Laguna S 2.1 fragment
  * Legacy: .pi/conventions.md still replaces Muse Spark only, when no
  * .pi/model-harness/muse-spark.md exists.
