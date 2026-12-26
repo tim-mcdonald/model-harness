@@ -336,6 +336,7 @@ type FakePi = {
 	on: (name: string, cb: Handler) => void;
 	registerCommand: (name: string, spec: { description: string; handler: (args: string, ctx: Ctx) => Promise<void> }) => void;
 	registerTool: (tool: { name: string }) => void;
+	getSettings: () => unknown;
 	events: Map<string, Handler[]>;
 	commands: Map<string, (args: string, ctx: Ctx) => Promise<void>>;
 	tools: Map<string, { name: string }>;
@@ -354,6 +355,9 @@ const makePi = (): FakePi => ({
 	},
 	registerTool(tool) {
 		this.tools.set(tool.name, tool);
+	},
+	getSettings() {
+		return {};
 	},
 });
 const makeCtx = (pi: FakePi, model?: ModelLike, cwd = "/proj"): Ctx => ({
@@ -616,6 +620,19 @@ test("bridge: sections already present in the system message are not duplicated"
 	const system = out.messages[0].content as string;
 	assert.equal(system.split("<tools>").length - 1, 1);
 	assert.equal(system.split("<pi-agents>").length - 1, 1);
+});
+
+test("bridge: modelHarness.sections=false keeps the lean prompt (no section restore)", async () => {
+	const pi = makePi();
+	pi.getSettings = () => ({ modelHarness: { sections: false } });
+	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
+	const ctx = makeCtx(pi, { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" });
+	const { prompt } = await runBeforeAgentStart(pi, ctx, "base", {
+		sections: { "pi-agents": "Delegate work to agents." },
+	});
+	const payload = { messages: [{ role: "system", content: prompt }] };
+	const out = await runBeforeProviderRequest(pi, payload);
+	assert.equal(out, payload);
 });
 
 test("bridge: before_provider_request leaves an unrelated system message alone", async () => {

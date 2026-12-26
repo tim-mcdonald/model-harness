@@ -139,7 +139,19 @@ export default function modelHarness(pi: ExtensionAPI) {
 	// Restore the sections a forced prompt drops (Pi's tools/rules/docs/skills/
 	// model and custom sections such as pi-agents' and codemode's). Runs after
 	// every before_agent_start handler, so the sections are complete.
+	// Set `modelHarness.sections: false` in settings.json to keep a lean prompt
+	// (oppi's prompt + the profile fragment only), e.g. for a subagent.
+	const sectionsEnabled = (): boolean => {
+		try {
+			const settings = pi.getSettings?.() as { modelHarness?: { sections?: boolean } } | undefined;
+			return settings?.modelHarness?.sections !== false;
+		} catch {
+			return true;
+		}
+	};
+
 	pi.on("before_provider_request", (event) => {
+		if (!sectionsEnabled()) return;
 		if (!runOptions || typeof runOptions.forceSystemPrompt !== "string") return;
 		const payload = event.payload;
 		const systemText = systemTextOf(payload);
