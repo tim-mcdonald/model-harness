@@ -1,10 +1,17 @@
 /**
- * model-harness — a small, model-aware harness extension for pi.
+ * model-harness — a model-aware harness extension for pi.
  *
- * It is the evolution of the "muse-code-harness" plugin: instead of injecting
- * one fixed set of Muse Spark engineering conventions, it selects a named
- * *profile* from the active model and appends that profile's compact prompt
- * fragment to the run's system prompt exactly once.
+ * It combines the oppi harness (vendored from huggingface/oppi, Apache 2.0) with
+ * per-model prompt profiles:
+ *
+ *   - oppi replaces Pi's four tools (bash/read/edit/write) with its versions
+ *     (default timeout, background jobs that survive, head+tail truncation,
+ *     diff results, argument aliases) and sets a compact system prompt.
+ *   - a named *profile* is selected from the active model and its compact prompt
+ *     fragment is appended to that prompt exactly once.
+ *   - the section bridge restores the prompt sections a forced prompt drops
+ *     (Pi's tools/rules/docs/skills/model sections and custom sections such as
+ *     pi-agents' and codemode's), so other extensions keep working.
  *
  * Profiles:
  *   - muse-spark     the original 8 Muse Spark engineering conventions
@@ -33,12 +40,11 @@
  * Legacy: .pi/conventions.md still replaces Muse Spark only, when no
  * .pi/model-harness/muse-spark.md exists.
  *
- * Behavior is intentionally tiny: no routing, no provider configuration, no
- * inference-parameter manipulation, no generic tool repair. Adding a profile
- * is one PROFILES entry (matcher + fragment + label).
+ * Adding a profile is one PROFILES entry (matcher + fragment + label).
  */
-import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext, type NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 
+import oppi from "./vendor/oppi/oppi.ts";
 import {
 	type LoadedProfile,
 	type ModelLike,
@@ -55,17 +61,26 @@ import {
 	setConfigDirName,
 	statusText,
 } from "./profiles.ts";
+import { appendToSystemMessage, missingSections, systemTextOf } from "./sections.ts";
 
 const STATUS_KEY = "model-harness";
 /** Cleared too on shutdown so a key rename never leaves a stale footer. */
 const LEGACY_STATUS_KEY = "muse-harness";
 
 export default function modelHarness(pi: ExtensionAPI) {
+	// oppi registers the four tools (bash/read/edit/write) and its own
+	// before_agent_start handler, which sets the run's system prompt. It runs
+	// before the profile handler below, so the profile fragment is appended to
+	// oppi's prompt.
+	oppi(pi);
+
 	// Let the pi-core config dir name flow through to file resolution so the
 	// extension honors rebranded distributions, matching the original plugin.
 	setConfigDirName(CONFIG_DIR_NAME);
 
 	let mode: Mode = "auto";
+	/** The run's system prompt options, captured for the section bridge. */
+	let runOptions: NormalizedBuildSystemPromptOptions | undefined;
 	/** effective profile id -> last-loaded override state for the cwd. */
 	const cache = new Map<string, { cwd: string; loaded: LoadedProfile }>();
 
@@ -110,8 +125,10 @@ export default function modelHarness(pi: ExtensionAPI) {
 	});
 
 	// Append the active profile's overlay to the system prompt for the run,
-	// exactly once (the marker guard skips re-injection within a run).
+	// exactly once (the marker guard skips re-injection within a run). Runs
+	// after oppi's handler, so event.systemPrompt is oppi's prompt.
 	pi.on("before_agent_start", async (event, ctx) => {
+		runOptions = event.systemPromptOptions;
 		const profile = effectiveProfile(ctx.model);
 		if (!profile) return;
 		const loaded = loadFor(profile, ctx.cwd);
@@ -119,7 +136,20 @@ export default function modelHarness(pi: ExtensionAPI) {
 		return { systemPrompt: appendOverlay(event.systemPrompt, profile, content) };
 	});
 
-// Shared command logic for both the /model-harness command and the
+	// Restore the sections a forced prompt drops (Pi's tools/rules/docs/skills/
+	// model and custom sections such as pi-agents' and codemode's). Runs after
+	// every before_agent_start handler, so the sections are complete.
+	pi.on("before_provider_request", (event) => {
+		if (!runOptions || typeof runOptions.forceSystemPrompt !== "string") return;
+		const payload = event.payload;
+		const systemText = systemTextOf(payload);
+		if (systemText === undefined || !systemText.includes(runOptions.forceSystemPrompt)) return;
+		const parts = missingSections(runOptions, systemText);
+		if (parts.length === 0) return;
+		return appendToSystemMessage(payload, `\n\n${parts.join("\n\n")}`);
+	});
+
+	// Shared command logic for both the /model-harness command and the
 	// /muse-harness legacy alias.
 	const runCommand = async (args: string | undefined, ctx: ExtensionContext) => {
 		const arg = parseCommandArg(args);

@@ -330,17 +330,30 @@ test("parseCommandArg classifies control inputs", () => {
 });
 
 // --- Wiring tests: drive the real extension against a fake pi context. ---
-type Handler = (event: unknown, ctx: unknown) => Promise<unknown> | unknown;
+type Handler = (event: any, ctx: any) => Promise<unknown> | unknown;
 type Ctx = { cwd: string; model?: ModelLike; hasUI: boolean; ui: { setStatus: (k: string, v: unknown) => void; notify: (m: string, t: string) => void } };
-type FakePi = { on: (name: string, cb: Handler) => void; registerCommand: (name: string, spec: { description: string; handler: (args: string, ctx: Ctx) => Promise<void> }) => void; events: Map<string, Handler>; commands: Map<string, (args: string, ctx: Ctx) => Promise<void>> };
+type FakePi = {
+	on: (name: string, cb: Handler) => void;
+	registerCommand: (name: string, spec: { description: string; handler: (args: string, ctx: Ctx) => Promise<void> }) => void;
+	registerTool: (tool: { name: string }) => void;
+	events: Map<string, Handler[]>;
+	commands: Map<string, (args: string, ctx: Ctx) => Promise<void>>;
+	tools: Map<string, { name: string }>;
+};
 const makePi = (): FakePi => ({
 	events: new Map(),
 	commands: new Map(),
+	tools: new Map(),
 	on(name, cb) {
-		this.events.set(name, cb);
+		const list = this.events.get(name) ?? [];
+		list.push(cb);
+		this.events.set(name, list);
 	},
 	registerCommand(name, spec) {
 		this.commands.set(name, spec.handler);
+	},
+	registerTool(tool) {
+		this.tools.set(tool.name, tool);
 	},
 });
 const makeCtx = (pi: FakePi, model?: ModelLike, cwd = "/proj"): Ctx => ({
@@ -349,6 +362,43 @@ const makeCtx = (pi: FakePi, model?: ModelLike, cwd = "/proj"): Ctx => ({
 	hasUI: true,
 	ui: { setStatus: () => {}, notify: () => {} },
 });
+
+/** Run every before_agent_start handler in order, chaining systemPrompt like Pi does. */
+const runBeforeAgentStart = async (pi: FakePi, ctx: Ctx, initialPrompt = "base", optionOverrides: Record<string, unknown> = {}) => {
+	const options: any = {
+		cwd: ctx.cwd,
+		contextFiles: [],
+		selectedTools: ["bash", "read", "edit", "write"],
+		hiddenTools: [],
+		toolSnippets: {},
+		toolGuidelines: {},
+		promptGuidelines: [],
+		sections: {},
+		skills: [],
+		model: ctx.model,
+		appendSystemPrompt: "",
+		...optionOverrides,
+	};
+	let prompt = initialPrompt;
+	for (const handler of pi.events.get("before_agent_start") ?? []) {
+		const ret = await handler({ systemPrompt: prompt, systemPromptOptions: options }, ctx);
+		if (ret && typeof ret === "object" && typeof (ret as { systemPrompt?: unknown }).systemPrompt === "string") {
+			prompt = (ret as { systemPrompt: string }).systemPrompt;
+			options.forceSystemPrompt = prompt;
+		}
+	}
+	return { prompt, options };
+};
+
+/** Run every before_provider_request handler in order, chaining the payload like Pi does. */
+const runBeforeProviderRequest = async (pi: FakePi, payload: unknown) => {
+	let current = payload;
+	for (const handler of pi.events.get("before_provider_request") ?? []) {
+		const ret = await handler({ payload: current }, {});
+		if (ret !== undefined) current = ret;
+	}
+	return current;
+};
 
 let modelHarness: (pi: ExtensionAPI) => void;
 before(async () => {
@@ -364,52 +414,53 @@ test("wiring: extension registers both the new and legacy commands", () => {
 	assert.ok(pi.events.has("session_shutdown"));
 	assert.ok(pi.events.has("model_select"));
 	assert.ok(pi.events.has("before_agent_start"));
+	assert.ok(pi.events.has("before_provider_request"));
 });
 
-test("wiring: before_agent_start appends the Muse profile overlay once", async () => {
+test("wiring: oppi's four tools are registered (replacing Pi's built-ins)", () => {
+	const pi = makePi();
+	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
+	assert.deepEqual([...pi.tools.keys()].sort(), ["bash", "edit", "read", "write"]);
+});
+
+test("wiring: before_agent_start sets oppi's prompt and appends the Muse profile overlay once", async () => {
 	const pi = makePi();
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	const ctx = makeCtx(pi, { id: "muse-spark-1.2", provider: "opencode" });
-	const ev = { systemPrompt: "base" };
-	const ret = await pi.events.get("before_agent_start")!(ev, ctx);
-	assert.ok(ret && typeof ret === "object" && "systemPrompt" in ret);
-	const out = (ret as { systemPrompt: string }).systemPrompt;
-	assert.ok(out.startsWith("base\n\n"));
-	assert.ok(out.includes(overlayMarker("muse-spark")));
-	assert.equal(out.split(overlayMarker("muse-spark")).length - 1, 1); // exactly once
+	const { prompt } = await runBeforeAgentStart(pi, ctx);
+	assert.ok(prompt.startsWith("You are oppi"));
+	assert.ok(prompt.includes(overlayMarker("muse-spark")));
+	assert.equal(prompt.split(overlayMarker("muse-spark")).length - 1, 1); // exactly once
 });
 
 test("wiring: before_agent_start appends the Muse Glimmer 1.5 overlay for the omlx model", async () => {
 	const pi = makePi();
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	const ctx = makeCtx(pi, { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" });
-	const ret = await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
-	assert.ok(ret && typeof ret === "object" && "systemPrompt" in ret);
-	const out = (ret as { systemPrompt: string }).systemPrompt;
-	assert.ok(out.startsWith("base\n\n"));
-	assert.ok(out.includes(overlayMarker("muse-glimmer")));
-	assert.ok(!out.includes(overlayMarker("muse-spark")));
-	assert.equal(out.split(overlayMarker("muse-glimmer")).length - 1, 1); // exactly once
+	const { prompt } = await runBeforeAgentStart(pi, ctx);
+	assert.ok(prompt.startsWith("You are oppi"));
+	assert.ok(prompt.includes(overlayMarker("muse-glimmer")));
+	assert.ok(!prompt.includes(overlayMarker("muse-spark")));
+	assert.equal(prompt.split(overlayMarker("muse-glimmer")).length - 1, 1); // exactly once
 });
 
 test("wiring: Muse Glimmer overlay drops the verify bullet when oppi already asks for it", async () => {
 	const pi = makePi();
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	const ctx = makeCtx(pi, { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" });
-	const oppiLike = "You are oppi. Work until the task is fully done, verify the result, then reply with a short summary.";
-	const ret = await pi.events.get("before_agent_start")!({ systemPrompt: oppiLike }, ctx);
-	const out = (ret as { systemPrompt: string }).systemPrompt;
-	assert.ok(out.includes(overlayMarker("muse-glimmer")));
-	assert.ok(!out.includes("Verify the result before the final answer."));
-	assert.ok(out.includes("Use native tool calls."));
+	const { prompt } = await runBeforeAgentStart(pi, ctx);
+	assert.ok(prompt.includes(overlayMarker("muse-glimmer")));
+	assert.ok(!prompt.includes("Verify the result before the final answer."));
+	assert.ok(prompt.includes("Use native tool calls."));
 });
 
-test("wiring: auto mode on an unrelated model injects nothing", async () => {
+test("wiring: auto mode on an unrelated model injects no profile fragment", async () => {
 	const pi = makePi();
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	const ctx = makeCtx(pi, { id: "glm-5.2", provider: "z-ai" });
-	const ret = await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
-	assert.equal(ret, undefined); // handler returned nothing -> prompt unchanged
+	const { prompt } = await runBeforeAgentStart(pi, ctx);
+	assert.ok(prompt.startsWith("You are oppi"));
+	assert.ok(!prompt.includes("<!-- model-harness:"));
 });
 
 test("wiring: on mode injects on an unrelated model (legacy default = muse-spark)", async () => {
@@ -417,9 +468,8 @@ test("wiring: on mode injects on an unrelated model (legacy default = muse-spark
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	const ctx = makeCtx(pi, { id: "glm-5.2", provider: "z-ai" });
 	await pi.commands.get("model-harness")!("on", ctx); // set mode to on
-	const ret = await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
-	assert.ok(ret && "systemPrompt" in (ret as object));
-	assert.ok((ret as { systemPrompt: string }).systemPrompt.includes(overlayMarker("muse-spark")));
+	const { prompt } = await runBeforeAgentStart(pi, ctx);
+	assert.ok(prompt.includes(overlayMarker("muse-spark")));
 });
 
 test("wiring: off mode never injects even for a Muse model", async () => {
@@ -427,24 +477,24 @@ test("wiring: off mode never injects even for a Muse model", async () => {
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	const ctx = makeCtx(pi, { id: "muse-spark-1.2", provider: "opencode" });
 	await pi.commands.get("model-harness")!("off", ctx);
-	const ret = await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
-	assert.equal(ret, undefined);
+	const { prompt } = await runBeforeAgentStart(pi, ctx);
+	assert.ok(!prompt.includes("<!-- model-harness:"));
 });
 
 test("wiring: model switch changes the injected profile", async () => {
 	const pi = makePi();
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	const ctx = makeCtx(pi, { id: "muse-spark-1.2", provider: "opencode" });
-	const injected = (await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx)) as { systemPrompt: string };
-	assert.ok(injected.systemPrompt.includes(overlayMarker("muse-spark")));
+	const first = await runBeforeAgentStart(pi, ctx);
+	assert.ok(first.prompt.includes(overlayMarker("muse-spark")));
 
 	// Switch to a Laguna model via model_select, then a new run uses Laguna.
 	ctx.model = { id: "laguna-s-2.1", provider: "poolside" };
-	await pi.events.get("model_select")!({ model: ctx.model, previousModel: { id: "muse-spark-1.2", provider: "opencode" }, source: "set" }, ctx);
+	await pi.events.get("model_select")![0]({ model: ctx.model, previousModel: { id: "muse-spark-1.2", provider: "opencode" }, source: "set" }, ctx);
 
-	const injected2 = (await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx)) as { systemPrompt: string };
-	assert.ok(injected2.systemPrompt.includes(overlayMarker("laguna-s-2.1")));
-	assert.ok(!injected2.systemPrompt.includes(overlayMarker("muse-spark"))); // no leak
+	const second = await runBeforeAgentStart(pi, ctx);
+	assert.ok(second.prompt.includes(overlayMarker("laguna-s-2.1")));
+	assert.ok(!second.prompt.includes(overlayMarker("muse-spark"))); // no leak
 });
 
 test("wiring: set on -> auto reverts to model-gated behavior", async () => {
@@ -454,13 +504,13 @@ test("wiring: set on -> auto reverts to model-gated behavior", async () => {
 
 	// on injects (default muse-spark fallback)...
 	await pi.commands.get("model-harness")!("on", ctx);
-	const onRet = await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
-	assert.ok((onRet as { systemPrompt: string }).systemPrompt.includes(overlayMarker("muse-spark")));
+	const onRun = await runBeforeAgentStart(pi, ctx);
+	assert.ok(onRun.prompt.includes(overlayMarker("muse-spark")));
 
-	// ...back to auto: unrelated model -> no injection.
+	// ...back to auto: unrelated model -> no fragment.
 	await pi.commands.get("model-harness")!("auto", ctx);
-	const autoRet = await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
-	assert.equal(autoRet, undefined);
+	const autoRun = await runBeforeAgentStart(pi, ctx);
+	assert.ok(!autoRun.prompt.includes("<!-- model-harness:"));
 });
 
 test("wiring: invalid arg warns and reloads re-reads overrides", async () => {
@@ -490,15 +540,15 @@ test("wiring: reload reflects an override added to disk", async (t) => {
 	const ctx = makeCtx(pi, { id: "muse-spark-1.2", provider: "opencode" }, cwd);
 
 	// Bundled content initially.
-	let ret = await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
-	assert.ok((ret as { systemPrompt: string }).systemPrompt.includes(overlayMarker("muse-spark")));
+	const run = await runBeforeAgentStart(pi, ctx);
+	assert.ok(run.prompt.includes(overlayMarker("muse-spark")));
 
 	// Add a project override, then reload, then next run uses the override.
 	fs.writeFileSync(path.join(harnessDir, "muse-spark.md"), "DISK-OVERRIDE");
 	await pi.commands.get("model-harness")!("reload", ctx);
 
-	const ret2 = await pi.events.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
-	assert.equal((ret2 as { systemPrompt: string }).systemPrompt.includes("DISK-OVERRIDE"), true);
+	const run2 = await runBeforeAgentStart(pi, ctx);
+	assert.equal(run2.prompt.includes("DISK-OVERRIDE"), true);
 });
 
 test("wiring: footer status reflects mode + profile + override", async () => {
@@ -508,18 +558,72 @@ test("wiring: footer status reflects mode + profile + override", async () => {
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	const ctx = makeCtx(pi, { id: "muse-spark-1.2", provider: "opencode" });
 	ctx.ui.setStatus = (k, v) => { statusKey = k; status = (v as string) ?? ""; };
-	await pi.events.get("session_start")!({ reason: "startup" }, ctx);
+	await pi.events.get("session_start")![0]({ reason: "startup" }, ctx);
 	assert.equal(statusKey, "model-harness");
 	assert.equal(status, "model-harness auto (Muse Spark)");
 });
 
-test("wiring: session_shutdown clears the footer (and the legacy key)", () => {
+test("wiring: session_shutdown clears the footer (and the legacy key)", async () => {
 	const pi = makePi();
 	const cleared: string[] = [];
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	const ctx = makeCtx(pi, { id: "muse-spark-1.2", provider: "opencode" });
 	ctx.ui.setStatus = (k, v) => cleared.push(`${k}=${v}`);
-	void pi.events.get("session_shutdown")!(undefined, ctx);
+	await pi.events.get("session_shutdown")![0](undefined, ctx);
 	assert.ok(cleared.includes("model-harness=undefined"));
 	assert.ok(cleared.includes("muse-harness=undefined"));
+});
+
+// --- Section bridge tests ---
+
+test("bridge: before_provider_request restores the sections a forced prompt drops", async () => {
+	const pi = makePi();
+	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
+	const ctx = makeCtx(pi, { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" });
+	const { prompt } = await runBeforeAgentStart(pi, ctx, "base", {
+		selectedTools: ["bash", "read", "edit", "write", "codemode"],
+		toolSnippets: { bash: "Run bash commands", codemode: "Run JavaScript that calls other tools" },
+		toolGuidelines: { codemode: ["Use codemode to batch independent tool calls."] },
+		sections: { "pi-agents": "Delegate work to agents with the agent_* tools." },
+		model: { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", name: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S", provider: "omlx" },
+	});
+	const payload = { messages: [{ role: "system", content: prompt }, { role: "user", content: "hi" }] };
+	const out = (await runBeforeProviderRequest(pi, payload)) as any;
+	const system = out.messages[0].content as string;
+	assert.ok(system.startsWith(prompt));
+	assert.ok(system.includes("<tools>"));
+	assert.ok(system.includes("- bash: Run bash commands"));
+	assert.ok(system.includes("- codemode: Run JavaScript that calls other tools"));
+	assert.ok(system.includes("<rules>"));
+	assert.ok(system.includes("Use codemode to batch independent tool calls."));
+	assert.ok(system.includes("<docs>"));
+	assert.ok(system.includes("<model>"));
+	assert.ok(system.includes("<pi-agents>"));
+	assert.ok(system.includes("Delegate work to agents with the agent_* tools."));
+	// The user message is untouched.
+	assert.equal(out.messages[1].content, "hi");
+});
+
+test("bridge: sections already present in the system message are not duplicated", async () => {
+	const pi = makePi();
+	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
+	const ctx = makeCtx(pi, { id: "muse-spark-1.2", provider: "opencode", name: "Muse Spark" });
+	const { prompt } = await runBeforeAgentStart(pi, ctx, "base", {
+		sections: { "pi-agents": "Delegate work to agents." },
+	});
+	const payload = { messages: [{ role: "system", content: `${prompt}\n\n<tools>\n- bash: Run bash commands\n</tools>\n\n<pi-agents>\nDelegate work to agents.\n</pi-agents>` }] };
+	const out = (await runBeforeProviderRequest(pi, payload)) as any;
+	const system = out.messages[0].content as string;
+	assert.equal(system.split("<tools>").length - 1, 1);
+	assert.equal(system.split("<pi-agents>").length - 1, 1);
+});
+
+test("bridge: before_provider_request leaves an unrelated system message alone", async () => {
+	const pi = makePi();
+	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
+	const ctx = makeCtx(pi, { id: "muse-spark-1.2", provider: "opencode" });
+	await runBeforeAgentStart(pi, ctx);
+	const payload = { messages: [{ role: "system", content: "some other prompt" }] };
+	const out = await runBeforeProviderRequest(pi, payload);
+	assert.equal(out, payload);
 });

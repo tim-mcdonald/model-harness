@@ -1,8 +1,14 @@
 # model-harness (pi extension)
 
-A small, **model-aware** harness extension for pi. It evolved from the [Cline `muse-code-harness` plugin](https://github.com/cline/plugins/tree/main/plugins/muse-code-harness) (ported to pi as `muse-code-harness`): instead of one fixed set of conventions, the extension now selects a **profile** from the active model and appends that profile's compact prompt fragment to the run's system prompt.
+A small, **model-aware** harness extension for pi. It combines the [oppi](https://github.com/huggingface/oppi) harness with per-model prompt profiles:
 
-Profiles are minimal by design — a conservative matcher plus a small, evidence-based prompt. The first two share the original plugin's spirit:
+- **oppi** (vendored from `huggingface/oppi`, Apache 2.0) replaces Pi's four tools (`bash`, `read`, `edit`, `write`) with its versions — default timeout, background jobs that survive, head+tail truncation, diff results, argument aliases — and sets a compact system prompt.
+- a **profile** is selected from the active model and its compact prompt fragment is appended to that prompt exactly once.
+- a **section bridge** restores the prompt sections a forced prompt drops (Pi's tools/rules/docs/skills/model sections and custom sections such as pi-agents' and codemode's), so other extensions keep working.
+
+It evolved from the Cline `muse-code-harness` plugin (ported to pi as `muse-code-harness`): instead of one fixed set of Muse Spark conventions, it selects a profile from the active model.
+
+## Profiles
 
 - **`muse-spark`** — the original 8 Muse Spark engineering conventions (preserved verbatim). Also the **default** profile forced in `on` mode when no model matches (preserving the legacy "`/muse-harness on` always injected" semantics).
 - **`muse-glimmer`** — Muse Glimmer 1.5 conventions from Meta's [prompting guide](https://dev.meta.ai/docs/muse-glimmer/prompting) and model card: native tool calls, never invent tool results, say so explicitly when evidence is unavailable, concise reasoning and tool-call sequences, follow the stated output format, stop when the completion condition is met, verify before the final answer. When the incoming system prompt already asks for verification (for example oppi's "verify the result, then reply with a short summary"), the verify bullet is dropped so the two overlays do not duplicate it. Muse Glimmer 1.5 uses the Muse Spark Open chat format (recipients: `self` for reasoning, `commentary` for progress updates, the tool name for a tool call, `user` for the final answer) and always reasons before answering; reasoning effort comes from the request (`low`/`medium`/`high`/`xhigh`; use `high` or `xhigh` for coding and agentic work). The profile deliberately does **not** set a `Reasoning strength` line, because Meta's guide says such a line in the system prompt overrides the request's `reasoning_effort` (Pi's thinking level). Recommended sampling is a server/model setting, not a prompt fragment: `temperature 1.0`, `top_p 0.95`, `top_k 64`. Muse Glimmer 1.0 is deliberately excluded: it uses a different chat format and reasoning controls.
@@ -12,7 +18,30 @@ Footer status shows the **mode**, the **detected profile** (or `none`), and whet
 
 ## Install
 
-Already installed globally at `~/.pi/agent/extensions/muse-code-harness/index.ts` on this machine, so pi picks it up automatically in every project. It hot-reloads with `/reload`.
+From GitHub (recommended):
+
+```bash
+pi install git:github.com/tim-mcdonald/model-harness
+```
+
+Or load a local checkout for one run:
+
+```bash
+pi -e ./model-harness
+```
+
+## Vendored oppi
+
+`vendor/oppi/oppi.ts` and `vendor/oppi/LICENSE` are copied verbatim from [huggingface/oppi](https://github.com/huggingface/oppi) (Apache License 2.0). See `vendor/oppi/UPSTREAM.md`; the vendored commit is recorded in `vendor/oppi/UPSTREAM.json`.
+
+Keep `vendor/oppi/oppi.ts` byte-identical to upstream — local integration lives in `index.ts` and `sections.ts`. To pull upstream updates:
+
+```bash
+node scripts/sync-oppi.mjs          # pull the latest main into vendor/oppi/
+node scripts/sync-oppi.mjs --check  # exit 1 when upstream has a newer commit
+```
+
+The script resolves the latest `main` commit with `git ls-remote`, downloads the files from `raw.githubusercontent.com`, rewrites them when they differ, and records the commit in `UPSTREAM.json`.
 
 ## Per-project overrides
 
@@ -68,25 +97,26 @@ The fragment itself is the model-facing subset: native tool calls, no invented r
 
 ## Laguna S 2.1 detection
 
-Matches only a recognizable Laguna S 2.1 identifier (`laguna-s-2.1`, tolerant of case and `-`/`_`/space separators, with an explicit `2`/`1` separator so versions like `2.10` or `21` don't false-match) **or** a recognizable Poolside provider/identifier. A Muse Spark model, a GLMs, Claude, GPT, Qwen, Kimi, etc. never matches.
+Matches only a recognizable Laguna S 2.1 identifier (`laguna-s-2.1`, tolerant of case and `-`/`_`/space separators, with an explicit `2`/`1` separator so versions like `2.10` or `21` never false-match) **or** a recognizable Poolside provider/identifier. A Muse Spark model, a GLMs, Claude, GPT, Qwen, Kimi, etc. never matches.
 
 ## How it works
 
+- `oppi(pi)` — registers oppi's four tools (`bash`, `read`, `edit`, `write`) and its `before_agent_start` handler, which sets the run's system prompt to oppi's prompt.
 - `session_start` — sets the footer status (content is read lazily on first use, so nothing is read from disk unless a profile becomes active).
 - `model_select` — updates the footer status when the model changes (auto mode flips on/off with it).
-- `before_agent_start` — appends the active profile's fragment to the chained system prompt for the run, **exactly once** (each fragment is prefixed with a `<!-- model-harness:<profile> -->` marker and is skipped if already present; pi rebuilds the system prompt fresh per run, so profiles never leak across model switches).
+- `before_agent_start` — appends the active profile's fragment to the chained system prompt for the run, **exactly once** (each fragment is prefixed with a `<!-- model-harness:<profile> -->` marker and is skipped if already present; pi rebuilds the system prompt fresh per run, so profiles never leak across model switches). Runs after oppi's handler, so the fragment lands on oppi's prompt.
+- `before_provider_request` — appends the sections the request's system message is missing: Pi's tools/rules/docs/skills/model sections and the custom sections other extensions added (pi-agents, codemode, ...). Sections already present are left alone.
 - `session_shutdown` — clears the footer status.
-- The original Cline plugin registered a `rules` capability; pi's equivalent is a system-prompt modification via `before_agent_start`.
 
 ## Tests & typecheck
 
-The core (`profiles.ts`) is pure (no pi imports) and fully unit-tested. The wiring (`index.ts`) is exercised in-process against a fake pi context.
+The core (`profiles.ts`, `sections.ts`) is pure (no pi imports) and unit-tested. The wiring (`index.ts`, including the vendored oppi) is exercised in-process against a fake pi context.
 
 ```bash
 # run the suite (Node 24+ has built-in TypeScript type stripping; no compile step)
 node --test
 
-# typecheck (no production files are added: node_modules holds two symlinks into
+# typecheck (no production files are added: node_modules holds symlinks into
 # the globally installed pi package so imports resolve under plain node/tsc)
 npx -p typescript tsc -p test/tsconfig.json
 ```

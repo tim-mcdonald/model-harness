@@ -1,0 +1,27 @@
+{
+  "name": "model-harness",
+  "version": "0.2.0",
+  "description": "Model-aware Pi harness: oppi's tools and prompt plus per-model prompt profiles",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "model-harness",
+    "oppi"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "npx -p typescript tsc -p test/tsconfig.json",
+    "sync-oppi": "node scripts/sync-oppi.mjs",
+    "check-oppi": "node scripts/sync-oppi.mjs --check"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  }
+}

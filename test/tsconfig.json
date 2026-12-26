@@ -8,9 +8,19 @@
     "esModuleInterop": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "types": ["node"],
+    "types": [
+      "node"
+    ],
     "resolveJsonModule": false
   },
-  "include": ["./*.test.ts", "../index.ts", "../profiles.ts"],
-  "exclude": ["../node_modules"]
+  "include": [
+    "./*.test.ts",
+    "../index.ts",
+    "../profiles.ts",
+    "../sections.ts",
+    "../vendor/oppi/oppi.ts"
+  ],
+  "exclude": [
+    "../node_modules"
+  ]
 }
