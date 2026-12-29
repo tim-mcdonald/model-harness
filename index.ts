@@ -72,7 +72,22 @@ export default function modelHarness(pi: ExtensionAPI) {
 	// before_agent_start handler, which sets the run's system prompt. It runs
 	// before the profile handler below, so the profile fragment is appended to
 	// oppi's prompt.
-	oppi(pi);
+	//
+	// Pi runs tool calls from one assistant message in parallel by default.
+	// Models assume file tools and bash run in order, so read/write/edit are
+	// marked sequential: a batch that contains one of them runs one call at a
+	// time (bash-only batches still run in parallel).
+	const SEQUENTIAL_TOOLS = new Set(["read", "write", "edit"]);
+	const originalRegisterTool = pi.registerTool.bind(pi);
+	pi.registerTool = ((tool: Parameters<ExtensionAPI["registerTool"]>[0]) => {
+		const name = (tool as { name?: string }).name;
+		originalRegisterTool(name && SEQUENTIAL_TOOLS.has(name) ? ({ ...tool, executionMode: "sequential" } as typeof tool) : tool);
+	}) as ExtensionAPI["registerTool"];
+	try {
+		oppi(pi);
+	} finally {
+		pi.registerTool = originalRegisterTool as ExtensionAPI["registerTool"];
+	}
 
 	// Let the pi-core config dir name flow through to file resolution so the
 	// extension honors rebranded distributions, matching the original plugin.

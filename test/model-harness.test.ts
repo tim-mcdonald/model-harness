@@ -335,11 +335,11 @@ type Ctx = { cwd: string; model?: ModelLike; hasUI: boolean; ui: { setStatus: (k
 type FakePi = {
 	on: (name: string, cb: Handler) => void;
 	registerCommand: (name: string, spec: { description: string; handler: (args: string, ctx: Ctx) => Promise<void> }) => void;
-	registerTool: (tool: { name: string }) => void;
+	registerTool: (tool: { name: string; executionMode?: string }) => void;
 	getSettings: () => unknown;
 	events: Map<string, Handler[]>;
 	commands: Map<string, (args: string, ctx: Ctx) => Promise<void>>;
-	tools: Map<string, { name: string }>;
+	tools: Map<string, { name: string; executionMode?: string }>;
 };
 const makePi = (): FakePi => ({
 	events: new Map(),
@@ -421,10 +421,14 @@ test("wiring: extension registers both the new and legacy commands", () => {
 	assert.ok(pi.events.has("before_provider_request"));
 });
 
-test("wiring: oppi's four tools are registered (replacing Pi's built-ins)", () => {
+test("wiring: oppi's four tools are registered, with read/write/edit sequential", () => {
 	const pi = makePi();
 	modelHarness(pi as unknown as Parameters<typeof modelHarness>[0]);
 	assert.deepEqual([...pi.tools.keys()].sort(), ["bash", "edit", "read", "write"]);
+	assert.equal(pi.tools.get("read")!.executionMode, "sequential");
+	assert.equal(pi.tools.get("write")!.executionMode, "sequential");
+	assert.equal(pi.tools.get("edit")!.executionMode, "sequential");
+	assert.equal(pi.tools.get("bash")!.executionMode, undefined);
 });
 
 test("wiring: before_agent_start sets oppi's prompt and appends the Muse profile overlay once", async () => {

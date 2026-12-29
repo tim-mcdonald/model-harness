@@ -105,7 +105,7 @@ Matches only a recognizable Laguna S 2.1 identifier (`laguna-s-2.1`, tolerant of
 
 ## How it works
 
-- `oppi(pi)` — registers oppi's four tools (`bash`, `read`, `edit`, `write`) and its `before_agent_start` handler, which sets the run's system prompt to oppi's prompt.
+- `oppi(pi)` — registers oppi's four tools (`bash`, `read`, `edit`, `write`) and its `before_agent_start` handler, which sets the run's system prompt to oppi's prompt. `read`, `write` and `edit` are marked `executionMode: "sequential"`, so a batch of tool calls from one assistant message that contains one of them runs one call at a time instead of racing bash (bash-only batches still run in parallel).
 - `session_start` — sets the footer status (content is read lazily on first use, so nothing is read from disk unless a profile becomes active).
 - `model_select` — updates the footer status when the model changes (auto mode flips on/off with it).
 - `before_agent_start` — appends the active profile's fragment to the chained system prompt for the run, **exactly once** (each fragment is prefixed with a `<!-- model-harness:<profile> -->` marker and is skipped if already present; pi rebuilds the system prompt fresh per run, so profiles never leak across model switches). Runs after oppi's handler, so the fragment lands on oppi's prompt.
